@@ -1,0 +1,21 @@
+{
+  "name": "humanizer-cj",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimalist OpenCode-style web app for jialinyyzz/humanizer on Modal + BotKeep Cloud",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test tests/*.test.mjs",
+    "pack:botkeep": "node scripts/pack-botkeep.mjs",
+    "deploy:botkeep": "node scripts/deploy-botkeep.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

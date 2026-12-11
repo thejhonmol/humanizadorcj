@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>humanizer — Escritura natural</title>
+    <meta
+      name="description"
+      content="Convierte borradores en textos naturales y humanos conservando intactos tus datos, cifras, fechas, nombres y citas."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("humanizer_theme");
+          if (saved === "light" || saved === "dark") {
+            document.documentElement.setAttribute("data-theme", saved);
+          }
+        } catch {}
+      })();
+    </script>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="rail">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="brand">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <span class="brand-name">humanizer</span>
+          </span>
+          <span class="status-pill" id="statusPill" data-state="checking">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="statusText">Verificando</span>
+          </span>
+        </div>
+
+        <nav class="topbar-right" aria-label="Preferencias">
+          <button
+            type="button"
+            class="ghost-btn"
+            id="accessKeyBtn"
+            hidden
+          >
+            Acceso
+          </button>
+          <button
+            type="button"
+            class="ghost-btn"
+            id="themeToggle"
+            aria-label="Cambiar tema"
+          >
+            Modo claro
+          </button>
+        </nav>
+      </header>
+
+      <section class="hero">
+        <div class="hero-kicker">MULTILINGÜE · PRECISIÓN FACTUAL</div>
+        <h1>Convierte borradores en textos naturales y humanos.</h1>
+        <p class="hero-sub">
+          Reorganiza frases y mejora la fluidez sin alterar fechas, cifras, nombres ni citas.
+        </p>
+      </section>
+
+      <main class="workspace">
+        <div class="panes">
+          <!-- Borrador -->
+          <section class="pane" aria-label="Borrador original">
+            <div class="pane-head">
+              <div class="pane-title">
+                <span>Borrador</span>
+              </div>
+              <div class="pane-actions">
+                <button type="button" class="mini-btn" id="sampleBtn">
+                  Ejemplo
+                </button>
+                <button type="button" class="mini-btn" id="pasteBtn">
+                  Pegar
+                </button>
+                <button type="button" class="mini-btn" id="clearBtn">
+                  Limpiar
+                </button>
+              </div>
+            </div>
+
+            <div class="pane-body">
+              <textarea
+                id="draftInput"
+                class="editor"
+                spellcheck="false"
+                placeholder="Pega o escribe aquí tu texto..."
+                aria-label="Texto borrador"
+              ></textarea>
+            </div>
+
+            <div class="pane-foot">
+              <span id="inputStats" class="mono-num">
+                0 palabras · 0 / 12,000 caracteres
+              </span>
+              <span class="hint-kbd">Ctrl + Enter</span>
+            </div>
+          </section>
+
+          <!-- Resultado -->
+          <section class="pane" aria-label="Resultado">
+            <div class="pane-head">
+              <div class="pane-title">
+                <span>Resultado</span>
+              </div>
+              <div class="pane-actions">
+                <div class="segmented" role="group" aria-label="Modo de vista">
+                  <button
+                    type="button"
+                    class="seg-btn is-active"
+                    id="viewTextBtn"
+                    aria-pressed="true"
+                  >
+                    Texto
+                  </button>
+                  <button
+                    type="button"
+                    class="seg-btn"
+                    id="viewDiffBtn"
+                    aria-pressed="false"
+                  >
+                    Cambios
+                  </button>
+                </div>
+                <button type="button" class="mini-btn" id="rerunBtn" disabled>
+                  Reintentar
+                </button>
+                <button type="button" class="mini-btn" id="copyBtn" disabled>
+                  Copiar
+                </button>
+              </div>
+            </div>
+
+            <div class="pane-body output-wrap">
+              <div id="outputBanner" class="banner" hidden></div>
+              <div
+                id="outputViewport"
+                class="output-view"
+                tabindex="0"
+                aria-live="polite"
+              >
+                <div class="empty-state" id="emptyState">
+                  <span>Tu texto aparecerá aquí cuando pulses <strong>Humanizar</strong>.</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="pane-foot">
+              <span id="outputStats" class="mono-num">
+                0 palabras · 0 caracteres
+              </span>
+              <span id="telemetry" class="mono-num telemetry">
+                Listo
+              </span>
+            </div>
+          </section>
+        </div>
+
+        <!-- Barra de acciones -->
+        <section class="controls-bar" aria-label="Acciones">
+          <div class="controls-left">
+            <span class="privacy-note">
+              Tus textos no se guardan ni se comparten.
+            </span>
+          </div>
+
+          <div class="controls-right">
+            <button type="button" class="btn btn-danger" id="stopBtn" hidden>
+              Detener
+            </button>
+            <button type="button" class="btn btn-primary" id="humanizeBtn">
+              Humanizar texto
+            </button>
+          </div>
+        </section>
+      </main>
+
+      <footer class="colophon">
+        <span>humanizer</span>
+        <span class="sep-dot" aria-hidden="true">·</span>
+        <span>Compatible con múltiples idiomas</span>
+        <span class="sep-dot" aria-hidden="true">·</span>
+        <span>Privacidad garantizada</span>
+      </footer>
+    </div>
+
+    <!-- Modal opcional de código de acceso -->
+    <div class="modal-backdrop" id="accessModal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="accessModalTitle">
+        <div class="modal-head">
+          <h2 id="accessModalTitle">Código de acceso</h2>
+          <button type="button" class="mini-btn" id="closeModalBtn">Cerrar</button>
+        </div>
+        <p class="modal-desc">
+          Ingresa tu código de acceso para utilizar el servicio.
+        </p>
+        <form id="accessForm" class="modal-form">
+          <input
+            type="password"
+            id="accessKeyInput"
+            class="modal-input"
+            placeholder="Código de acceso..."
+            autocomplete="off"
+            required
+          />
+          <button type="submit" class="btn btn-primary">Continuar</button>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

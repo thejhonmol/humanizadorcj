@@ -1,0 +1,12 @@
+node_modules/
+.env
+.netlify/
+.agents/
+botkeep-deploy.zip
+__pycache__/
+.venv/
+*.pyc
+.DS_Store
+
+# Local Netlify folder
+.netlify
