@@ -296,8 +296,22 @@ async function runHumanize(overrideDraft) {
   const bodyJson = JSON.stringify({ text: trimmed });
 
   try {
-    const maxAttempts = 2;
+    const maxAttempts = 5;
+    const waitReconnect = () =>
+      new Promise((resolve) => {
+        const t = setTimeout(resolve, 1500);
+        controller.signal.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(t);
+            resolve();
+          },
+          { once: true }
+        );
+      });
+
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      let responseOk = false;
       try {
         const response = await fetch("/api/humanize", {
           method: "POST",
@@ -315,6 +329,8 @@ async function runHumanize(overrideDraft) {
           }
           throw new Error(errData.error || "No se pudo completar la solicitud.");
         }
+
+        responseOk = true;
 
         if (!response.body) {
           throw new Error("No se recibió respuesta del servicio.");
@@ -401,22 +417,31 @@ async function runHumanize(overrideDraft) {
 
         if (!completedNormally && state.tokenCount === 0 && attempt < maxAttempts && !controller.signal.aborted) {
           setStatusPill("waking", "Iniciando...");
-          setBanner("warning", "Seguimos preparando el motor. Reconectando automáticamente...");
+          setBanner("warning", "El motor sigue iniciándose. Mantén esta ventana abierta, reconectando automáticamente...");
+          await waitReconnect();
+          if (controller.signal.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
           continue;
         }
         break;
       } catch (innerErr) {
         const elapsedMs = performance.now() - state.startedAt;
         const canRetryColdStart =
+          responseOk &&
           innerErr?.name !== "AbortError" &&
           !controller.signal.aborted &&
           state.tokenCount === 0 &&
           attempt < maxAttempts &&
-          elapsedMs > 25_000;
+          elapsedMs > 15_000;
 
         if (canRetryColdStart) {
           setStatusPill("waking", "Iniciando...");
-          setBanner("warning", "Seguimos preparando el motor. Reconectando automáticamente...");
+          setBanner("warning", "El motor sigue iniciándose. Mantén esta ventana abierta, reconectando automáticamente...");
+          await waitReconnect();
+          if (controller.signal.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
           continue;
         }
         throw innerErr;

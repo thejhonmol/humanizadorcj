@@ -182,7 +182,7 @@ export default async function handler(request) {
           sendEvent("status", {
             phase: "waking",
             message:
-              "Iniciando el motor de escritura... La primera solicitud puede tardar entre 30 y 90 segundos.",
+              "Iniciando el motor de escritura... La primera solicitud puede tardar entre 2 y 4 minutos.",
           });
         }
       }, WAKING_NOTICE_MS);

@@ -69,7 +69,7 @@ En la pestaña **Environment** del panel de BotKeep Cloud configura:
 
 1. Abre `https://<tu-subdominio-botkeep>/health` — debe responder `{"status":"ok",...}`.
 2. Abre la URL principal: la barra superior mostrará `auto-wake` sin despertar la GPU de Modal hasta que pulses **Humanizar**.
-3. Al enviar el primer texto tras un periodo de inactividad, la interfaz mostrará el temporizador de cold start (`~30-90s`) mientras envía keepalives SSE cada 4s para evitar timeouts del proxy.
+3. Al enviar el primer texto tras un periodo de inactividad, la interfaz mostrará el temporizador de cold start (`~2-4 minutos`) mientras envía keepalives SSE cada 4s para evitar timeouts del proxy.
 
 ---
 
