@@ -3,6 +3,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { loadEnvFile } from "./lib/env.js";
+import {
+  cleanTruncatedEnding,
+  computeDynamicMaxTokens,
+  computeMaxOutputWords,
+  countWords,
+  shouldPassthroughShortText,
+  trimToWordLimit,
+} from "./lib/lengthGuard.js";
 import { buildCompletionPrompt, loadPromptFormat } from "./lib/promptFormat.js";
 import { createRateLimiter } from "./lib/rateLimit.js";
 
@@ -218,14 +226,22 @@ export function createApp(options = {}) {
 
     const temperature = clampNumber(req.body?.temperature, 0.0, 2.0, 1.0);
     const topP = clampNumber(req.body?.top_p, 0.05, 1.0, 0.95);
-    const maxTokens = Math.round(
-      clampNumber(req.body?.max_tokens, 64, 4096, 2048)
-    );
+    const requestedMaxTokens =
+      req.body?.max_tokens !== undefined
+        ? clampNumber(req.body.max_tokens, 64, 4096, 2048)
+        : undefined;
+    const maxTokens = computeDynamicMaxTokens(trimmedText, requestedMaxTokens);
+    const inputWords = countWords(trimmedText);
+    const maxOutputWords = computeMaxOutputWords(trimmedText);
+    const isShortPassthrough = shouldPassthroughShortText(trimmedText);
 
-    if (!promptState) {
-      promptState = await loadPromptFormat({ fetchImpl: config.fetchImpl });
+    let prompt = "";
+    if (!isShortPassthrough) {
+      if (!promptState) {
+        promptState = await loadPromptFormat({ fetchImpl: config.fetchImpl });
+      }
+      prompt = buildCompletionPrompt(trimmedText, promptState.format);
     }
-    const prompt = buildCompletionPrompt(trimmedText, promptState.format);
 
     res.status(200);
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -265,6 +281,25 @@ export function createApp(options = {}) {
         abortController.abort(new Error("Client disconnected"));
       }
     });
+
+    if (isShortPassthrough) {
+      cleanupTimers();
+      writeSseEvent(res, "status", {
+        phase: "streaming",
+        message: "Escribiendo resultado...",
+      });
+      writeSseEvent(res, "token", { text: trimmedText });
+      if (!clientClosed) {
+        writeSseEvent(res, "done", {
+          tokens: 1,
+          elapsedMs: Date.now() - startedMs,
+          model: "jialinyyzz/humanizer",
+          passthrough: true,
+        });
+        res.end();
+      }
+      return;
+    }
 
     if (config.demoMode) {
       writeSseEvent(res, "status", {
@@ -347,6 +382,10 @@ export function createApp(options = {}) {
       stream: true,
     };
 
+    let stoppedByLengthGuard = false;
+    let finalText = null;
+    let tokenCount = 0;
+
     try {
       const upstreamResponse = await config.fetchImpl(upstreamUrl, {
         method: "POST",
@@ -375,9 +414,9 @@ export function createApp(options = {}) {
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
       let firstTokenSeen = false;
-      let tokenCount = 0;
+      let emittedText = "";
 
-      while (!clientClosed) {
+      while (!clientClosed && !stoppedByLengthGuard) {
         const { done, value } = await reader.read();
         if (done) {
           break;
@@ -429,6 +468,26 @@ export function createApp(options = {}) {
                 message: "Escribiendo resultado...",
               });
             }
+
+            const candidate = emittedText + deltaText;
+            if (countWords(candidate) > maxOutputWords) {
+              const bounded = trimToWordLimit(candidate, maxOutputWords);
+              const remainder = bounded.slice(emittedText.length);
+              if (remainder.length > 0) {
+                tokenCount += 1;
+                writeSseEvent(res, "token", { text: remainder });
+              }
+              emittedText = bounded;
+              stoppedByLengthGuard = true;
+              finalText = cleanTruncatedEnding(
+                bounded,
+                Math.floor(inputWords * 0.7)
+              );
+              abortController.abort(new Error("Word limit reached"));
+              break;
+            }
+
+            emittedText = candidate;
             tokenCount += 1;
             writeSseEvent(res, "token", { text: deltaText });
           }
@@ -442,20 +501,37 @@ export function createApp(options = {}) {
 
       if (!clientClosed) {
         lastWarmAt = Date.now();
-        writeSseEvent(res, "done", {
+        const donePayload = {
           tokens: tokenCount,
           elapsedMs: Date.now() - startedMs,
           model: "jialinyyzz/humanizer",
-        });
+        };
+        if (stoppedByLengthGuard) {
+          donePayload.truncated = true;
+          donePayload.maxWords = maxOutputWords;
+          donePayload.finalText = finalText;
+        }
+        writeSseEvent(res, "done", donePayload);
         res.end();
       }
     } catch (err) {
-      if (!clientClosed) {
+      if (!clientClosed && !stoppedByLengthGuard) {
         const message =
           err?.name === "AbortError"
             ? "La solicitud tardó demasiado. Intenta de nuevo."
             : err?.message || "Ocurrió un problema inesperado. Intenta de nuevo.";
         writeSseEvent(res, "error", { message });
+        res.end();
+      } else if (!clientClosed && stoppedByLengthGuard) {
+        lastWarmAt = Date.now();
+        writeSseEvent(res, "done", {
+          tokens: tokenCount,
+          elapsedMs: Date.now() - startedMs,
+          model: "jialinyyzz/humanizer",
+          truncated: true,
+          maxWords: maxOutputWords,
+          finalText,
+        });
         res.end();
       }
     } finally {

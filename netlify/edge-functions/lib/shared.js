@@ -3,8 +3,26 @@ import {
   FALLBACK_PROMPT_FORMAT,
   loadPromptFormat,
 } from "../../../lib/promptFormat.js";
+import {
+  cleanTruncatedEnding,
+  computeDynamicMaxTokens,
+  computeMaxOutputWords,
+  countWords,
+  shouldPassthroughShortText,
+  trimToWordLimit,
+} from "../../../lib/lengthGuard.js";
 
-export { buildCompletionPrompt, FALLBACK_PROMPT_FORMAT, loadPromptFormat };
+export {
+  buildCompletionPrompt,
+  cleanTruncatedEnding,
+  computeDynamicMaxTokens,
+  computeMaxOutputWords,
+  countWords,
+  FALLBACK_PROMPT_FORMAT,
+  loadPromptFormat,
+  shouldPassthroughShortText,
+  trimToWordLimit,
+};
 
 export function getEnv(key) {
   try {

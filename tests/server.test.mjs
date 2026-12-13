@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import {
+  cleanTruncatedEnding,
+  computeDynamicMaxTokens,
+  countWords,
+  trimToWordLimit,
+} from "../lib/lengthGuard.js";
 import { buildCompletionPrompt, FALLBACK_PROMPT_FORMAT } from "../lib/promptFormat.js";
 import { computeWordDiff } from "../public/diff.js";
 import { createApp } from "../server.js";
@@ -151,7 +157,9 @@ test("POST /api/humanize validates input, access key, and rate limit", async () 
         "Content-Type": "application/json",
         "X-Access-Key": "secret-123",
       },
-      body: JSON.stringify({ text: "In conclusion, this is 100% fine." }),
+      body: JSON.stringify({
+        text: "In conclusion, this automated report confirms everything is 100% fine.",
+      }),
     });
     assert.equal(okRes.status, 200);
     const sseBody = await okRes.text();
@@ -240,11 +248,14 @@ test("POST /api/humanize proxies exact /v1/completions payload and streams SSE t
   });
   const { server, baseUrl } = await listenApp(app);
 
+  const draft =
+    "Our Q3 2026 audit recorded a 14.2% drop across 42 regional nodes.";
+
   try {
     const res = await fetch(`${baseUrl}/api/humanize`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "AI draft 2026." }),
+      body: JSON.stringify({ text: draft }),
     });
     assert.equal(res.status, 200);
     const body = await res.text();
@@ -255,14 +266,15 @@ test("POST /api/humanize proxies exact /v1/completions payload and streams SSE t
     assert.equal(capturedBody.model, "humanizer");
     assert.equal(
       capturedBody.prompt,
-      FALLBACK_PROMPT_FORMAT.instr + "\n\nAI draft 2026." + FALLBACK_PROMPT_FORMAT.sep
+      FALLBACK_PROMPT_FORMAT.instr + "\n\n" + draft + FALLBACK_PROMPT_FORMAT.sep
     );
     assert.equal(capturedBody.temperature, 1.0);
     assert.equal(capturedBody.top_p, 0.95);
     assert.equal(capturedBody.top_k, -1);
     assert.equal(capturedBody.min_p, 0.0);
     assert.equal(capturedBody.repetition_penalty, 1.0);
-    assert.equal(capturedBody.max_tokens, 2048);
+    assert.equal(capturedBody.max_tokens, computeDynamicMaxTokens(draft));
+    assert.ok(capturedBody.max_tokens < 2048);
     assert.equal(capturedBody.stream, true);
     assert.equal("stop" in capturedBody, false);
     assert.equal("messages" in capturedBody, false);
@@ -273,6 +285,116 @@ test("POST /api/humanize proxies exact /v1/completions payload and streams SSE t
       .join("");
     assert.equal(tokenText, "Human text 2026.");
     assert.ok(events.some((e) => e.event === "done" && e.data.tokens === 2));
+  } finally {
+    await closeServer(server, app);
+    await new Promise((resolve) => mockVllm.close(resolve));
+  }
+});
+
+test("lengthGuard helpers handle ES/EN/ZH word counts, dynamic max_tokens, trimming, and sentence snap", () => {
+  assert.equal(countWords("huawei mate 20 pro"), 4);
+  assert.equal(countWords("你好世界 hello 2026"), 6);
+
+  const shortBudget = computeDynamicMaxTokens("One two three four five six seven eight.");
+  assert.ok(shortBudget >= 64 && shortBudget < 200);
+  assert.equal(computeDynamicMaxTokens("word ".repeat(1500)), 2048);
+
+  assert.equal(trimToWordLimit("one two three four five", 3), "one two three");
+  assert.equal(
+    cleanTruncatedEnding("First sentence stays. Second sentence gets cut", 2),
+    "First sentence stays."
+  );
+});
+
+test("POST /api/humanize returns short text verbatim without calling Modal", async () => {
+  let upstreamCalled = false;
+  const app = createApp({
+    modalEndpointUrl: "https://example.invalid",
+    promptFormat: FALLBACK_PROMPT_FORMAT,
+    fetchImpl: async () => {
+      upstreamCalled = true;
+      throw new Error("Should not call Modal for short text");
+    },
+  });
+  const { server, baseUrl } = await listenApp(app);
+
+  try {
+    const res = await fetch(`${baseUrl}/api/humanize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "  huawei mate 20 pro  " }),
+    });
+    assert.equal(res.status, 200);
+    const events = parseSseFrames(await res.text());
+    const text = events
+      .filter((e) => e.event === "token")
+      .map((e) => e.data.text)
+      .join("");
+    assert.equal(text, "huawei mate 20 pro");
+    assert.ok(events.some((e) => e.event === "done" && e.data.passthrough === true));
+    assert.equal(upstreamCalled, false);
+  } finally {
+    await closeServer(server, app);
+  }
+});
+
+test("POST /api/humanize stops runaway stream at 1.5x words and aborts Modal", async () => {
+  let upstreamAborted = false;
+  const mockVllm = http.createServer((req, res) => {
+    req.on("close", () => {
+      upstreamAborted = true;
+    });
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const words = [
+      "First", " sentence", " has", " eight", " clear", " words", " right", " here.",
+      " Extra", " filler", " continues", " endlessly", " past", " the", " allowed",
+      " budget", " and", " keeps", " rambling", " on", " forever", " today.",
+    ];
+    let idx = 0;
+    const timer = setInterval(() => {
+      if (res.writableEnded || res.destroyed || idx >= words.length) {
+        clearInterval(timer);
+        if (!res.writableEnded) {
+          res.write("data: [DONE]\n\n");
+          res.end();
+        }
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ choices: [{ text: words[idx] }] })}\n\n`);
+      idx += 1;
+    }, 8);
+  });
+
+  await new Promise((resolve) => mockVllm.listen(0, "127.0.0.1", resolve));
+  const { port } = mockVllm.address();
+
+  const app = createApp({
+    modalEndpointUrl: `http://127.0.0.1:${port}`,
+    modalModelName: "humanizer",
+    promptFormat: FALLBACK_PROMPT_FORMAT,
+  });
+  const { server, baseUrl } = await listenApp(app);
+
+  try {
+    // 10 input words -> maxOutputWords = ceil(10 * 1.5) = 15
+    const draft = "One two three four five six seven eight nine ten.";
+    const res = await fetch(`${baseUrl}/api/humanize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: draft }),
+    });
+    assert.equal(res.status, 200);
+    const events = parseSseFrames(await res.text());
+    const done = events.find((e) => e.event === "done")?.data;
+    assert.ok(done);
+    assert.equal(done.truncated, true);
+    assert.equal(done.maxWords, 15);
+    assert.equal(done.finalText, "First sentence has eight clear words right here.");
+    assert.ok(countWords(done.finalText) <= 15);
+    assert.equal(events.some((e) => e.event === "error"), false);
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(upstreamAborted, true);
   } finally {
     await closeServer(server, app);
     await new Promise((resolve) => mockVllm.close(resolve));

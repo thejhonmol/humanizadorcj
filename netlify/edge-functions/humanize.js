@@ -1,11 +1,17 @@
 import {
   buildCompletionPrompt,
   clampNumber,
+  cleanTruncatedEnding,
+  computeDynamicMaxTokens,
+  computeMaxOutputWords,
+  countWords,
   generateDemoRewrite,
   jsonResponse,
   loadPromptFormat,
   readEdgeConfig,
+  shouldPassthroughShortText,
   timingSafeMatch,
+  trimToWordLimit,
 } from "./lib/shared.js";
 
 const KEEPALIVE_INTERVAL_MS = 4_000;
@@ -68,10 +74,19 @@ export default async function handler(request) {
 
   const temperature = clampNumber(body?.temperature, 0.0, 2.0, 1.0);
   const topP = clampNumber(body?.top_p, 0.05, 1.0, 0.95);
-  const maxTokens = Math.round(clampNumber(body?.max_tokens, 64, 4096, 2048));
+  const requestedMaxTokens =
+    body?.max_tokens !== undefined
+      ? clampNumber(body.max_tokens, 64, 4096, 2048)
+      : undefined;
+  const maxTokens = computeDynamicMaxTokens(trimmedText, requestedMaxTokens);
+  const inputWords = countWords(trimmedText);
+  const maxOutputWords = computeMaxOutputWords(trimmedText);
+  const isShortPassthrough = shouldPassthroughShortText(trimmedText);
 
-  const promptState = await loadPromptFormat();
-  const prompt = buildCompletionPrompt(trimmedText, promptState.format);
+  const promptState = isShortPassthrough ? null : await loadPromptFormat();
+  const prompt = isShortPassthrough
+    ? ""
+    : buildCompletionPrompt(trimmedText, promptState.format);
 
   const encoder = new TextEncoder();
   const abortController = new AbortController();
@@ -136,6 +151,22 @@ export default async function handler(request) {
       timeoutTimer = setTimeout(() => {
         abortController.abort(new Error("Upstream timeout"));
       }, UPSTREAM_TIMEOUT_MS);
+
+      if (isShortPassthrough) {
+        sendEvent("status", {
+          phase: "streaming",
+          message: "Escribiendo resultado...",
+        });
+        sendEvent("token", { text: trimmedText });
+        sendEvent("done", {
+          tokens: 1,
+          elapsedMs: Date.now() - startedMs,
+          model: "jialinyyzz/humanizer",
+          passthrough: true,
+        });
+        closeStream();
+        return;
+      }
 
       if (cfg.demoMode) {
         sendEvent("status", {
@@ -242,8 +273,11 @@ export default async function handler(request) {
         let buffer = "";
         let firstTokenSeen = false;
         let tokenCount = 0;
+        let emittedText = "";
+        let stoppedByLengthGuard = false;
+        let finalText = null;
 
-        while (!closed) {
+        while (!closed && !stoppedByLengthGuard) {
           const { done, value } = await reader.read();
           if (done) {
             break;
@@ -291,6 +325,26 @@ export default async function handler(request) {
                   message: "Escribiendo resultado...",
                 });
               }
+
+              const candidate = emittedText + deltaText;
+              if (countWords(candidate) > maxOutputWords) {
+                const bounded = trimToWordLimit(candidate, maxOutputWords);
+                const remainder = bounded.slice(emittedText.length);
+                if (remainder.length > 0) {
+                  tokenCount += 1;
+                  sendEvent("token", { text: remainder });
+                }
+                emittedText = bounded;
+                stoppedByLengthGuard = true;
+                finalText = cleanTruncatedEnding(
+                  bounded,
+                  Math.floor(inputWords * 0.7)
+                );
+                abortController.abort(new Error("Word limit reached"));
+                break;
+              }
+
+              emittedText = candidate;
               tokenCount += 1;
               sendEvent("token", { text: deltaText });
             }
@@ -300,19 +354,34 @@ export default async function handler(request) {
         decoder.decode();
 
         if (!closed) {
-          sendEvent("done", {
+          const donePayload = {
             tokens: tokenCount,
             elapsedMs: Date.now() - startedMs,
             model: "jialinyyzz/humanizer",
-          });
+          };
+          if (stoppedByLengthGuard) {
+            donePayload.truncated = true;
+            donePayload.maxWords = maxOutputWords;
+            donePayload.finalText = finalText;
+          }
+          sendEvent("done", donePayload);
         }
       } catch (err) {
-        if (!closed) {
+        if (!closed && !stoppedByLengthGuard) {
           const message =
             err?.name === "AbortError"
               ? "La solicitud tardó demasiado. Intenta de nuevo."
               : err?.message || "Ocurrió un problema inesperado. Intenta de nuevo.";
           sendEvent("error", { message });
+        } else if (!closed && stoppedByLengthGuard) {
+          sendEvent("done", {
+            tokens: tokenCount,
+            elapsedMs: Date.now() - startedMs,
+            model: "jialinyyzz/humanizer",
+            truncated: true,
+            maxWords: maxOutputWords,
+            finalText,
+          });
         }
       } finally {
         closeStream();

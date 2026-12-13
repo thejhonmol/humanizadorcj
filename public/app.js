@@ -386,6 +386,10 @@ async function runHumanize(overrideDraft) {
             }
           } else if (currentEvent === "done") {
             completedNormally = true;
+            if (typeof payload.finalText === "string") {
+              state.outputText = payload.finalText;
+              renderOutput();
+            }
             const sec = ((payload.elapsedMs || performance.now() - state.startedAt) / 1000).toFixed(1);
             stopElapsedTimer(`Completado en ${sec}s`);
             if (payload.demo) {

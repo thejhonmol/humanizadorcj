@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import { computeDynamicMaxTokens, countWords } from "../lib/lengthGuard.js";
 import { FALLBACK_PROMPT_FORMAT } from "../lib/promptFormat.js";
 import healthHandler, { config as healthConfig } from "../netlify/edge-functions/health.js";
 import statusHandler, { config as statusConfig } from "../netlify/edge-functions/status.js";
@@ -169,7 +170,9 @@ test("Edge humanize streams DEMO_MODE SSE events", async () => {
       new Request("https://site.netlify.app/api/humanize", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: "In conclusion, latency dropped 14.2%." }),
+        body: JSON.stringify({
+          text: "In conclusion, our audit confirmed latency dropped 14.2% across all nodes.",
+        }),
       })
     );
     assert.equal(res.status, 200);
@@ -209,6 +212,9 @@ test("Edge humanize proxies exact /v1/completions payload and handles split SSE 
   await new Promise((resolve) => mockVllm.listen(0, "127.0.0.1", resolve));
   const { port } = mockVllm.address();
 
+  const draft =
+    "Our Q3 2026 audit recorded a 14.2% drop across 42 regional nodes.";
+
   try {
     await withNetlifyEnv(
       {
@@ -221,7 +227,7 @@ test("Edge humanize proxies exact /v1/completions payload and handles split SSE 
           new Request("https://site.netlify.app/api/humanize", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: "AI draft 2026." }),
+            body: JSON.stringify({ text: draft }),
           })
         );
         assert.equal(res.status, 200);
@@ -233,14 +239,15 @@ test("Edge humanize proxies exact /v1/completions payload and handles split SSE 
         assert.equal(capturedBody.model, "humanizer");
         assert.equal(
           capturedBody.prompt,
-          FALLBACK_PROMPT_FORMAT.instr + "\n\nAI draft 2026." + FALLBACK_PROMPT_FORMAT.sep
+          FALLBACK_PROMPT_FORMAT.instr + "\n\n" + draft + FALLBACK_PROMPT_FORMAT.sep
         );
         assert.equal(capturedBody.temperature, 1.0);
         assert.equal(capturedBody.top_p, 0.95);
         assert.equal(capturedBody.top_k, -1);
         assert.equal(capturedBody.min_p, 0.0);
         assert.equal(capturedBody.repetition_penalty, 1.0);
-        assert.equal(capturedBody.max_tokens, 2048);
+        assert.equal(capturedBody.max_tokens, computeDynamicMaxTokens(draft));
+        assert.ok(capturedBody.max_tokens < 2048);
         assert.equal(capturedBody.stream, true);
         assert.equal("stop" in capturedBody, false);
         assert.equal("messages" in capturedBody, false);
@@ -251,6 +258,108 @@ test("Edge humanize proxies exact /v1/completions payload and handles split SSE 
           .join("");
         assert.equal(text, "Edge stream 2026.");
         assert.ok(events.some((e) => e.event === "done" && e.data.tokens === 2));
+      }
+    );
+  } finally {
+    await new Promise((resolve) => mockVllm.close(resolve));
+  }
+});
+
+test("Edge humanize returns short text verbatim without calling Modal", async () => {
+  const prevFetch = globalThis.fetch;
+  let calledUpstream = false;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("huggingface.co")) {
+      return new Response(JSON.stringify(FALLBACK_PROMPT_FORMAT), { status: 200 });
+    }
+    calledUpstream = true;
+    throw new Error("Should not call Modal for short text");
+  };
+
+  try {
+    await withNetlifyEnv(
+      { MODAL_ENDPOINT_URL: "https://example.modal.run" },
+      async () => {
+        const res = await humanizeHandler(
+          new Request("https://site.netlify.app/api/humanize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: "huawei mate 20 pro" }),
+          })
+        );
+        assert.equal(res.status, 200);
+        const events = parseSseFrames(await res.text());
+        const text = events
+          .filter((e) => e.event === "token")
+          .map((e) => e.data.text)
+          .join("");
+        assert.equal(text, "huawei mate 20 pro");
+        assert.ok(events.some((e) => e.event === "done" && e.data.passthrough === true));
+        assert.equal(calledUpstream, false);
+      }
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("Edge humanize stops runaway stream at 1.5x words and aborts Modal", async () => {
+  let upstreamAborted = false;
+  const mockVllm = http.createServer((req, res) => {
+    req.on("close", () => {
+      upstreamAborted = true;
+    });
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const words = [
+      "First", " sentence", " has", " eight", " clear", " words", " right", " here.",
+      " Extra", " filler", " continues", " endlessly", " past", " the", " allowed",
+      " budget", " and", " keeps", " rambling", " on", " forever", " today.",
+    ];
+    let idx = 0;
+    const timer = setInterval(() => {
+      if (res.writableEnded || res.destroyed || idx >= words.length) {
+        clearInterval(timer);
+        if (!res.writableEnded) {
+          res.write("data: [DONE]\n\n");
+          res.end();
+        }
+        return;
+      }
+      res.write(`data: ${JSON.stringify({ choices: [{ text: words[idx] }] })}\n\n`);
+      idx += 1;
+    }, 8);
+  });
+
+  await new Promise((resolve) => mockVllm.listen(0, "127.0.0.1", resolve));
+  const { port } = mockVllm.address();
+
+  try {
+    await withNetlifyEnv(
+      {
+        MODAL_ENDPOINT_URL: `http://127.0.0.1:${port}`,
+        MODAL_MODEL_NAME: "humanizer",
+      },
+      async () => {
+        const draft = "One two three four five six seven eight nine ten.";
+        const res = await humanizeHandler(
+          new Request("https://site.netlify.app/api/humanize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: draft }),
+          })
+        );
+        assert.equal(res.status, 200);
+        const events = parseSseFrames(await res.text());
+        const done = events.find((e) => e.event === "done")?.data;
+        assert.ok(done);
+        assert.equal(done.truncated, true);
+        assert.equal(done.maxWords, 15);
+        assert.equal(done.finalText, "First sentence has eight clear words right here.");
+        assert.ok(countWords(done.finalText) <= 15);
+        assert.equal(events.some((e) => e.event === "error"), false);
+
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(upstreamAborted, true);
       }
     );
   } finally {
